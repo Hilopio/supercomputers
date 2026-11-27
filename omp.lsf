@@ -1,0 +1,13 @@
+#BSUB -J omp_full
+#BSUB -n 1
+#BSUB -x
+#BSUB -W 00:30
+#BSUB -o history.log
+#BSUB -e history.err
+
+for N in 128 256 512; do
+    ./main 1 1 1 $N 20
+    for P in 1 2 4 8 16 32; do
+        OMP_NUM_THREADS=$P ./main_omp 1 1 1 $N 20
+    done
+done
