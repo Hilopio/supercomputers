@@ -1,0 +1,11 @@
+#!/bin/bash
+#BSUB -J mpi_one
+#BSUB -q short
+#BSUB -n 8
+#BSUB -W 00:15
+#BSUB -o mpi_one.%J.out
+#BSUB -e mpi_one.%J.err
+
+module load OpenMPI || exit 1
+make run_mpi N=4 K=4 BX=2 BY=2 BZ=2
+# make run_mpi_omp N=4 K=4 BX=2 BY=2 BZ=1 THREADS=2

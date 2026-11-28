@@ -1,0 +1,32 @@
+#!/bin/bash
+#BSUB -J mpi_tables_32
+#BSUB -q short
+#BSUB -n 32
+#BSUB -x
+#BSUB -R "span[ptile=16]"
+#BSUB -W 00:15
+#BSUB -o mpi_tables_32.%J.out
+#BSUB -e mpi_tables_32.%J.err
+
+set -e
+module load OpenMPI
+make main_mpi main_mpi_omp
+
+# LSF supplies the host names and slot counts as alternating fields.
+read -r host1 slots1 host2 slots2 <<< "${LSB_MCPU_HOSTS:?}"
+test "$slots1" = 16
+test "$slots2" = 16
+hostfile="hosts.${LSB_JOBID}"
+printf '%s slots=16\n' "$host1" "$host2" > "$hostfile"
+
+mpirun --hostfile "$hostfile" --map-by ppr:1:node -np 2 hostname
+
+for N in 128 256 512; do
+    for L in 1 pi; do
+        mpirun --hostfile "$hostfile" --map-by slot:PE=1 --bind-to core \
+            -np 32 ./main_mpi "$L" "$L" "$L" "$N" 20 4 4 2
+        OMP_NUM_THREADS=4 OMP_DYNAMIC=false OMP_PLACES=cores OMP_PROC_BIND=close \
+            mpirun --hostfile "$hostfile" --map-by slot:PE=4 --bind-to core \
+            -np 8 ./main_mpi_omp "$L" "$L" "$L" "$N" 20 2 2 2
+    done
+done

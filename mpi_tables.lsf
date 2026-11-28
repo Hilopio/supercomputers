@@ -1,0 +1,28 @@
+#!/bin/bash
+#BSUB -J mpi_tables
+#BSUB -q short
+#BSUB -n 16
+#BSUB -x
+#BSUB -R "span[hosts=1]"
+#BSUB -W 00:15
+#BSUB -o mpi_tables.%J.out
+#BSUB -e mpi_tables.%J.err
+
+set -e
+module load OpenMPI
+make main main_mpi main_mpi_omp
+
+for N in 128 256 512; do
+    for L in 1 pi; do
+        ./main "$L" "$L" "$L" "$N" 20
+
+        make run_mpi LX="$L" LY="$L" LZ="$L" N="$N" K=20 BX=1 BY=1 BZ=1
+        make run_mpi LX="$L" LY="$L" LZ="$L" N="$N" K=20 BX=2 BY=2 BZ=1
+        make run_mpi LX="$L" LY="$L" LZ="$L" N="$N" K=20 BX=2 BY=2 BZ=2
+        make run_mpi LX="$L" LY="$L" LZ="$L" N="$N" K=20 BX=4 BY=2 BZ=2
+
+        make run_mpi_omp LX="$L" LY="$L" LZ="$L" N="$N" K=20 BX=1 BY=1 BZ=1 THREADS=4
+        make run_mpi_omp LX="$L" LY="$L" LZ="$L" N="$N" K=20 BX=2 BY=1 BZ=1 THREADS=4
+        make run_mpi_omp LX="$L" LY="$L" LZ="$L" N="$N" K=20 BX=2 BY=2 BZ=1 THREADS=4
+    done
+done
