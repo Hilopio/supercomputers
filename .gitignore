@@ -1,0 +1,8 @@
+*.log
+*.o
+
+main
+main_omp
+main_mpi
+main_mpi_omp
+main_mpi_cuda
