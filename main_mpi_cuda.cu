@@ -1,21 +1,41 @@
+#include <algorithm>
 #include <iostream>
+#include <set>
 #include <vector>
 #include <string>
 #include <stdexcept>
-#include <chrono>
+#include "mpi_timings.h"
 #include <mpi.h>
 #include <cuda_runtime.h>
 
 #include "dim3.h"
 #include "timelayer.h"
 #include "environment.h"
-#include "mpi_functions.h"
+#include "cuda_exchange.cuh"
 #include "run_log.h"
 #include "cuda_functions.cuh"
 
+int count_used_gpus(int device_id, int rank, int size) {
+    cudaDeviceProp properties;
+    CUDA_CHECK(cudaGetDeviceProperties(&properties, device_id));
+    const int length = sizeof(properties.uuid.bytes);
+    std::vector<char> ids(rank == 0 ? size * length : 0);
+    MPI_Gather(properties.uuid.bytes, length, MPI_BYTE,
+               ids.data(), length, MPI_BYTE, 0, MPI_COMM_WORLD);
+
+    std::set<std::string> unique;
+    if (rank == 0) {
+        for (int i = 0; i < size; ++i) {
+            unique.emplace(ids.data() + i * length, length);
+        }
+    }
+    return static_cast<int>(unique.size());
+}
 
 int main(int argc, char** argv) {
 
+    const double total_start = wall_time();
+    Timings timings;
     MPI_Init(&argc, &argv);
     int size, rank;
     MPI_Comm_rank(MPI_COMM_WORLD, &rank);
@@ -46,6 +66,13 @@ int main(int argc, char** argv) {
         MPI_Abort(MPI_COMM_WORLD, 1);
     }
 
+    int inner = env.N - 1;
+    if (blockNum.x <= 0 || blockNum.y <= 0 || blockNum.z <= 0 ||
+        blockNum.x > inner || blockNum.y > inner || blockNum.z > inner) {
+        if (rank == 0) std::cerr << "Each block must have interior points on every axis\n";
+        MPI_Abort(MPI_COMM_WORLD, 1);
+    }
+
     const Dim3 blockIdx{
         rank / (blockNum.y * blockNum.z),
         rank / blockNum.z % blockNum.y,
@@ -59,7 +86,6 @@ int main(int argc, char** argv) {
     // т е
     // blockSize = (N - 1) / blockNum + [idx < inner % blockNum] + 1
 
-    int inner = env.N - 1;
     const Dim3 blockSize{
         inner / blockNum.x + (blockIdx.x < inner % blockNum.x ? 1 : 0) + 1,
         inner / blockNum.y + (blockIdx.y < inner % blockNum.y ? 1 : 0) + 1,
@@ -72,91 +98,107 @@ int main(int argc, char** argv) {
         blockIdx.z * (inner / blockNum.z) + std::min(blockIdx.z, inner % blockNum.z),
     };
 
-    const size_t bytes = sizeof(double) * (blockSize.x + 1) * (blockSize.y + 1) * (blockSize.z + 1);
-    double *d_prev, *d_curr, *d_next;
-    CUDA_CHECK(cudaMalloc(&d_prev, bytes));
-    CUDA_CHECK(cudaMalloc(&d_curr, bytes));
-    CUDA_CHECK(cudaMalloc(&d_next, bytes));
-
-    CUDA_CHECK(cudaMemset(d_prev, 0, bytes));
-    CUDA_CHECK(cudaMemset(d_curr, 0, bytes));
-    CUDA_CHECK(cudaMemset(d_next, 0, bytes));
-
-    DeviceEnvironment d_env{env.hx, env.hy, env.hz, env.tau};
-
-    const size_t sin_bytes = sizeof(double) * (env.N + 1);
-    CUDA_CHECK(cudaMalloc(&d_env.sinx, sin_bytes));
-    CUDA_CHECK(cudaMalloc(&d_env.siny, sin_bytes));
-    CUDA_CHECK(cudaMalloc(&d_env.sinz, sin_bytes));
-
-    CUDA_CHECK(cudaMemcpy(d_env.sinx, env.sinx.data(), sin_bytes, cudaMemcpyHostToDevice));
-    CUDA_CHECK(cudaMemcpy(d_env.siny, env.siny.data(), sin_bytes, cudaMemcpyHostToDevice));
-    CUDA_CHECK(cudaMemcpy(d_env.sinz, env.sinz.data(), sin_bytes, cudaMemcpyHostToDevice));
-
+    double elapsed, max_error, finalize_start;
+    const int gpu_count = count_used_gpus(device_id, rank, size);
     dim3 threads(32, 4, 4);
-    dim3 grid(
-        (blockSize.z + threads.x) / threads.x,
-        (blockSize.y + threads.y) / threads.y,
-        (blockSize.x + threads.z) / threads.z
-    );
+    {
+        CudaTimer timer(timings);
+        const int nx = blockSize.x + 1;
+        const int ny = blockSize.y + 1;
+        const int nz = blockSize.z + 1;
+        const int faceSize = size == 1 ? 0 : std::max({ny * nz, nx * nz, nx * ny});
+        std::vector<double> sendFace(faceSize), recvFace(faceSize);
 
-    double* d_max_error;
-    CUDA_CHECK(cudaMalloc(&d_max_error, sizeof(double)));
-    CUDA_CHECK(cudaMemset(d_max_error, 0, sizeof(double)));
+        const size_t bytes = sizeof(double) * nx * ny * nz;
+        double *d_prev, *d_curr, *d_next;
+        CUDA_CHECK(cudaMalloc(&d_prev, bytes));
+        CUDA_CHECK(cudaMalloc(&d_curr, bytes));
+        CUDA_CHECK(cudaMalloc(&d_next, bytes));
 
-    MPI_Barrier(MPI_COMM_WORLD);
-    const double start = MPI_Wtime();
+        CUDA_CHECK(cudaMemset(d_prev, 0, bytes));
+        CUDA_CHECK(cudaMemset(d_curr, 0, bytes));
+        CUDA_CHECK(cudaMemset(d_next, 0, bytes));
 
-    compute_initial_layer<<<grid, threads>>>(d_prev, d_env, blockSize, blockBegin);
-    CUDA_CHECK(cudaGetLastError());
-    CUDA_CHECK(cudaDeviceSynchronize());
+        DeviceEnvironment d_env{env.hx, env.hy, env.hz, env.tau};
 
-    compute_first_layer<<<grid, threads>>>(d_prev, d_curr, d_env, blockSize);
-    CUDA_CHECK(cudaGetLastError());
-    CUDA_CHECK(cudaDeviceSynchronize());
+        const size_t sin_bytes = sizeof(double) * (env.N + 1);
+        CUDA_CHECK(cudaMalloc(&d_env.sinx, sin_bytes));
+        CUDA_CHECK(cudaMalloc(&d_env.siny, sin_bytes));
+        CUDA_CHECK(cudaMalloc(&d_env.sinz, sin_bytes));
 
-    // exchange(curr_partlayer, blockSize, blockIdx, blockNum);
+        timer.begin(timings.host_to_device);
+        CUDA_CHECK(cudaMemcpy(d_env.sinx, env.sinx.data(), sin_bytes, cudaMemcpyHostToDevice));
+        CUDA_CHECK(cudaMemcpy(d_env.siny, env.siny.data(), sin_bytes, cudaMemcpyHostToDevice));
+        CUDA_CHECK(cudaMemcpy(d_env.sinz, env.sinz.data(), sin_bytes, cudaMemcpyHostToDevice));
 
-    compute_max_error<<<grid, threads>>>(d_curr, d_max_error, d_env, blockSize, blockBegin, env.cost[1]);
-    CUDA_CHECK(cudaGetLastError());
+        timer.end();
+        dim3 grid(
+            (blockSize.z + threads.x) / threads.x,
+            (blockSize.y + threads.y) / threads.y,
+            (blockSize.x + threads.z) / threads.z
+        );
 
-    for (int t = 2; t <= env.K; ++t) {
-        compute_next_layer<<<grid, threads>>>(d_prev, d_curr, d_next, d_env, blockSize);
+        double* d_max_error;
+        CUDA_CHECK(cudaMalloc(&d_max_error, sizeof(double)));
+        CUDA_CHECK(cudaMemset(d_max_error, 0, sizeof(double)));
+
+        CUDA_CHECK(cudaDeviceSynchronize());
+        timings.init = wall_time() - total_start;
+        MPI_Barrier(MPI_COMM_WORLD);
+        const double start = MPI_Wtime();
+
+        timer.begin(timings.initial_layer);
+        compute_initial_layer<<<grid, threads>>>(d_prev, d_env, blockSize, blockBegin);
         CUDA_CHECK(cudaGetLastError());
+        timer.end();
 
-        std::swap(d_prev, d_curr);
-        std::swap(d_curr, d_next);
-
-        // exchange(curr_partlayer, blockSize, blockIdx, blockNum);
-
-        compute_max_error<<<grid, threads>>>(d_curr, d_max_error, d_env, blockSize, blockBegin, env.cost[t]);
+        timer.begin(timings.first_layer);
+        compute_first_layer<<<grid, threads>>>(d_prev, d_curr, d_env, blockSize);
         CUDA_CHECK(cudaGetLastError());
+        timer.end();
+
+        for (int t = 1; t <= env.K; ++t) {
+            if (t > 1) {
+                timer.begin(timings.next_layer);
+                compute_next_layer<<<grid, threads>>>(d_prev, d_curr, d_next, d_env, blockSize);
+                CUDA_CHECK(cudaGetLastError());
+                timer.end();
+                std::swap(d_prev, d_curr);
+                std::swap(d_curr, d_next);
+            }
+
+            exchange(d_curr, blockSize, blockIdx, blockNum, rank, sendFace.data(), recvFace.data(), timer);
+
+            timer.begin(timings.error);
+            compute_max_error<<<grid, threads>>>(d_curr, d_max_error, d_env, blockSize, blockBegin, env.cost[t]);
+            CUDA_CHECK(cudaGetLastError());
+            timer.end();
+        }
+
+        timer.begin(timings.device_to_host);
+        CUDA_CHECK(cudaMemcpy(&max_error, d_max_error, sizeof(double), cudaMemcpyDeviceToHost));
+        timer.end();
+        elapsed = MPI_Wtime() - start;
+        timer.collect();
+
+        finalize_start = wall_time();
+        CUDA_CHECK(cudaFree(d_prev));
+        CUDA_CHECK(cudaFree(d_curr));
+        CUDA_CHECK(cudaFree(d_next));
+
+        CUDA_CHECK(cudaFree(d_env.sinx));
+        CUDA_CHECK(cudaFree(d_env.siny));
+        CUDA_CHECK(cudaFree(d_env.sinz));
+
+        CUDA_CHECK(cudaFree(d_max_error));
     }
-
-    double max_error;
-    CUDA_CHECK(cudaMemcpy(&max_error, d_max_error, sizeof(double), cudaMemcpyDeviceToHost));
-
-    const double elapsed = MPI_Wtime() - start;
-    double max_elapsed = 0.0;
-    MPI_Reduce(&elapsed, &max_elapsed, 1, MPI_DOUBLE, MPI_MAX, 0, MPI_COMM_WORLD);
-
-    double global_max_error = 0.0;
-    MPI_Reduce(&max_error, &global_max_error, 1, MPI_DOUBLE, MPI_MAX, 0, MPI_COMM_WORLD);
+    timings.finalize = wall_time() - finalize_start;
+    finish_mpi_run(timings, total_start, elapsed, max_error, rank);
     if (rank == 0) {
         const MpiRunInfo mpi{size, blockNum};
-        log_run(env, max_elapsed, global_max_error, 1, &mpi);
+        const Dim3 cudaBlock{static_cast<int>(threads.x), static_cast<int>(threads.y),
+                             static_cast<int>(threads.z)};
+        log_run(env, elapsed, max_error, timings, CudaRunInfo{gpu_count, cudaBlock}, mpi);
     }
-
-    CUDA_CHECK(cudaFree(d_prev));
-    CUDA_CHECK(cudaFree(d_curr));
-    CUDA_CHECK(cudaFree(d_next));
-
-    CUDA_CHECK(cudaFree(d_env.sinx));
-    CUDA_CHECK(cudaFree(d_env.siny));
-    CUDA_CHECK(cudaFree(d_env.sinz));
-
-    CUDA_CHECK(cudaFree(d_max_error));
-
-    MPI_Finalize();
     return 0;
 }

@@ -2,7 +2,7 @@
 #include <vector>
 #include <string>
 #include <stdexcept>
-#include <chrono>
+#include "mpi_timings.h"
 #include <mpi.h>
 
 #ifdef _OPENMP
@@ -18,6 +18,8 @@
 
 int main(int argc, char** argv) {
 
+    const double total_start = wall_time();
+    Timings timings;
     #ifdef _OPENMP
         const int required = MPI_THREAD_FUNNELED;
     #else
@@ -78,50 +80,47 @@ int main(int argc, char** argv) {
         blockIdx.z * (inner / blockNum.z) + std::min(blockIdx.z, inner % blockNum.z),
     };
 
-
     TimeLayer prev_partlayer(blockSize.x, blockSize.y, blockSize.z),
               curr_partlayer(blockSize.x, blockSize.y, blockSize.z),
               next_partlayer(blockSize.x, blockSize.y, blockSize.z);
 
+    timings.init = wall_time() - total_start;
     MPI_Barrier(MPI_COMM_WORLD);
     const double start = MPI_Wtime();
 
+    Timer timer;
     env.compute_initial_layer(prev_partlayer, blockSize, blockBegin);
+    timings.initial_layer = timer.lap();
     env.compute_first_layer(prev_partlayer, curr_partlayer, blockSize);
-    exchange(curr_partlayer, blockSize, blockIdx, blockNum);
+    timings.first_layer = timer.lap();
 
-    double layer_error = env.max_error(curr_partlayer, 1, blockSize, blockBegin);
-    double max_error = std::abs(layer_error);
+    double max_error = 0;
+    for (int t = 1; t <= env.K; ++t) {
+        if (t > 1) {
+            Timer step;
+            env.compute_next_layer(prev_partlayer, curr_partlayer, next_partlayer, blockSize);
+            timings.next_layer += step.lap();
+            std::swap(prev_partlayer, curr_partlayer);
+            std::swap(curr_partlayer, next_partlayer);
+        }
 
-    for (int t = 2; t <= env.K; ++t) {
-        env.compute_next_layer(prev_partlayer, curr_partlayer, next_partlayer, blockSize);
-
-        std::swap(prev_partlayer, curr_partlayer);
-        std::swap(curr_partlayer, next_partlayer);
-
-        exchange(curr_partlayer, blockSize, blockIdx, blockNum);
-
-        layer_error = env.max_error(curr_partlayer, t, blockSize, blockBegin);
-        max_error = std::max(max_error, std::abs(layer_error));
+        exchange(curr_partlayer, blockSize, blockIdx, blockNum, timings);
+        Timer error_timer;
+        const double layer_error = env.max_error(curr_partlayer, t, blockSize, blockBegin);
+        timings.error += error_timer.lap();
+        max_error = std::max(max_error, layer_error);
     }
 
-    const double elapsed = MPI_Wtime() - start;
-    double max_elapsed = 0.0;
-    MPI_Reduce(&elapsed, &max_elapsed, 1, MPI_DOUBLE, MPI_MAX, 0, MPI_COMM_WORLD);
-
-    double global_max_error = 0.0;
-    MPI_Reduce(&max_error, &global_max_error, 1, MPI_DOUBLE, MPI_MAX, 0, MPI_COMM_WORLD);
+    double elapsed = MPI_Wtime() - start;
+    finish_mpi_run(timings, total_start, elapsed, max_error, rank);
     if (rank == 0) {
-
         int threads = 1;
         #ifdef _OPENMP
         threads = omp_get_max_threads();
         #endif
 
         const MpiRunInfo mpi{size, blockNum};
-        log_run(env, max_elapsed, global_max_error, threads, &mpi);
+        log_run(env, elapsed, max_error, timings, threads, &mpi);
     }
-
-    MPI_Finalize();
     return 0;
 }

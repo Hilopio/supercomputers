@@ -1,0 +1,13 @@
+#!/bin/bash
+#BSUB -J cuda_one
+#BSUB -q short
+#BSUB -n 8
+#BSUB -R "span[hosts=1]"
+#BSUB -gpu "num=1:mode=shared"
+#BSUB -W 00:05
+#BSUB -o cuda_one.%J.out
+#BSUB -e cuda_one.%J.err
+
+module load OpenMPI
+
+mpirun -np 8 ./main_mpi_cuda 1 1 1 128 50 2 2 2

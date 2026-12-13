@@ -6,7 +6,7 @@ HOST_COMP = mpicc
 ARCH = sm_60
 CUDA_FLAGS = -std=c++11 -O2 -arch=$(ARCH) -ccbin=$(HOST_COMP) -DOMPI_SKIP_MPICXX -lstdc++ -lm
 
-HEADERS = timelayer.h environment.h dim3.h run_log.h
+HEADERS = timelayer.h environment.h dim3.h run_log.h timings.h
 
 LX ?= 1
 LY ?= 1
@@ -31,13 +31,13 @@ main: main.cpp $(HEADERS)
 main_omp: main.cpp $(HEADERS)
 	$(CXX) $(CXXFLAGS) -fopenmp main.cpp -o main_omp
 
-main_mpi: main_mpi.cpp mpi_functions.h $(HEADERS)
+main_mpi: main_mpi.cpp mpi_functions.h mpi_timings.h $(HEADERS)
 	mpic++ $(CXXFLAGS) main_mpi.cpp -o main_mpi
 
-main_mpi_omp: main_mpi.cpp mpi_functions.h $(HEADERS)
+main_mpi_omp: main_mpi.cpp mpi_functions.h mpi_timings.h $(HEADERS)
 	mpic++ $(CXXFLAGS) -fopenmp main_mpi.cpp -o main_mpi_omp
 
-main_mpi_cuda: main_mpi_cuda.cu cuda_functions.cuh mpi_functions.h $(HEADERS)
+main_mpi_cuda: main_mpi_cuda.cu cuda_functions.cuh cuda_exchange.cuh cuda_timings.cuh mpi_timings.h $(HEADERS)
 	$(NVCC) main_mpi_cuda.cu -o main_mpi_cuda $(CUDA_FLAGS)
 
 run: main

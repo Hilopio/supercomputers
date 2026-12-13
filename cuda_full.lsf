@@ -1,0 +1,29 @@
+#!/bin/bash
+#BSUB -J cuda_full
+#BSUB -q short
+#BSUB -n 16
+#BSUB -R "span[hosts=1]"
+#BSUB -gpu "num=2:mode=shared"
+#BSUB -W 00:15
+#BSUB -o cuda_full.%J.out
+#BSUB -e cuda_full.%J.err
+
+module load OpenMPI
+gpus=$CUDA_VISIBLE_DEVICES
+
+mpirun -np 1 ./main_mpi_cuda 1 1 1 850 6 1 1 1
+mpirun -np 2 ./main_mpi_cuda 1 1 1 850 6 2 1 1
+mpirun -np 8 ./main_mpi_cuda 1 1 1 850 6 2 2 2
+
+for N in 128 256 512; do
+    for L in 1 pi; do
+        mpirun -np 1 ./main_mpi_cuda "$L" "$L" "$L" "$N" 20 1 1 1
+        for devices in "${gpus%%,*}" "$gpus"; do
+            export CUDA_VISIBLE_DEVICES="$devices"
+            mpirun -np 2 ./main_mpi_cuda "$L" "$L" "$L" "$N" 20 2 1 1
+            mpirun -np 4 ./main_mpi_cuda "$L" "$L" "$L" "$N" 20 2 2 1
+            mpirun -np 8 ./main_mpi_cuda "$L" "$L" "$L" "$N" 20 2 2 2
+            mpirun -np 16 ./main_mpi_cuda "$L" "$L" "$L" "$N" 20 4 2 2
+        done
+    done
+done
