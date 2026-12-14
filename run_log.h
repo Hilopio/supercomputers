@@ -12,18 +12,8 @@
 #include "timings.h"
 
 // ии-генерация
-struct MpiRunInfo {
-    int ranks;
-    Dim3 blocks;
-};
-
-struct CudaRunInfo {
-    int gpus;
-    Dim3 block;
-};
-
 inline void write_run(const Environment& env, double elapsed, double max_error, const Timings& timings,
-                      const char* mode, const MpiRunInfo* mpi, const std::string& resources) {
+                      const char* mode, int ranks, Dim3 blocks, const std::string& resources) {
     const std::time_t now = std::time(nullptr);
     std::ostringstream report;
     report << '\n';
@@ -38,9 +28,9 @@ inline void write_run(const Environment& env, double elapsed, double max_error, 
     report << mode << '\n';
     report << "N=" << env.N << "  K=" << env.K << "  L=("
            << env.Lx << ", " << env.Ly << ", " << env.Lz << ")  T=" << env.T << '\n';
-    if (mpi) {
-        report << "ranks=" << mpi->ranks << "  blocks=" << mpi->blocks.x << 'x'
-               << mpi->blocks.y << 'x' << mpi->blocks.z << ' ';
+    if (ranks > 0) {
+        report << "ranks=" << ranks << "  blocks=" << blocks.x << 'x'
+               << blocks.y << 'x' << blocks.z << ' ';
     }
     report << resources << '\n'
            << "max_error=" << std::scientific << std::setprecision(6) << max_error << '\n'
@@ -66,7 +56,7 @@ inline void write_run(const Environment& env, double elapsed, double max_error, 
         row("Pack faces", timings.pack);
         row("Unpack faces", timings.unpack);
     }
-    if (mpi) {
+    if (ranks > 0) {
         row("MPI exchange", timings.exchange);
         row("MPI reduction", timings.reduce);
         row("Finalization", timings.finalize);
@@ -82,20 +72,21 @@ inline void write_run(const Environment& env, double elapsed, double max_error, 
 }
 
 inline void log_run(const Environment& env, double elapsed, double max_error, const Timings& timings,
-                    int threads, const MpiRunInfo* mpi = nullptr) {
+                    int threads, int ranks = 0, Dim3 blocks = {}) {
+    const bool mpi = ranks > 0;
 #ifdef _OPENMP
     const char* mode = mpi ? "mpi+omp" : "omp";
 #else
     const char* mode = mpi ? "mpi" : "seq";
 #endif
     const char* field = mpi ? " threads_per_rank=" : " threads=";
-    write_run(env, elapsed, max_error, timings, mode, mpi, field + std::to_string(threads));
+    write_run(env, elapsed, max_error, timings, mode, ranks, blocks, field + std::to_string(threads));
 }
 
 inline void log_run(const Environment& env, double elapsed, double max_error, const Timings& timings,
-                    const CudaRunInfo& cuda, const MpiRunInfo& mpi) {
+                    int gpus, Dim3 cudaBlock, int ranks, Dim3 blocks) {
     std::ostringstream resources;
-    resources << " gpus=" << cuda.gpus << " cuda_block="
-              << cuda.block.x << 'x' << cuda.block.y << 'x' << cuda.block.z;
-    write_run(env, elapsed, max_error, timings, "mpi+cuda", &mpi, resources.str());
+    resources << " gpus=" << gpus << " cuda_block="
+              << cudaBlock.x << 'x' << cudaBlock.y << 'x' << cudaBlock.z;
+    write_run(env, elapsed, max_error, timings, "mpi+cuda", ranks, blocks, resources.str());
 }

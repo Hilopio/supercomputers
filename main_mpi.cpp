@@ -18,7 +18,6 @@
 
 int main(int argc, char** argv) {
 
-    const double total_start = wall_time();
     Timings timings;
     #ifdef _OPENMP
         const int required = MPI_THREAD_FUNNELED;
@@ -33,7 +32,6 @@ int main(int argc, char** argv) {
         MPI_Abort(MPI_COMM_WORLD, 1);
     }
 
-    // MPI_Init(&argc, &argv);
 
     int size, rank;
     MPI_Comm_rank(MPI_COMM_WORLD, &rank);
@@ -84,7 +82,7 @@ int main(int argc, char** argv) {
               curr_partlayer(blockSize.x, blockSize.y, blockSize.z),
               next_partlayer(blockSize.x, blockSize.y, blockSize.z);
 
-    timings.init = wall_time() - total_start;
+    timings.init = wall_time() - timings.total_start;
     MPI_Barrier(MPI_COMM_WORLD);
     const double start = MPI_Wtime();
 
@@ -112,15 +110,14 @@ int main(int argc, char** argv) {
     }
 
     double elapsed = MPI_Wtime() - start;
-    finish_mpi_run(timings, total_start, elapsed, max_error, rank);
+    finish_mpi_run(timings, elapsed, max_error, rank);
     if (rank == 0) {
         int threads = 1;
         #ifdef _OPENMP
         threads = omp_get_max_threads();
         #endif
 
-        const MpiRunInfo mpi{size, blockNum};
-        log_run(env, elapsed, max_error, timings, threads, &mpi);
+        log_run(env, elapsed, max_error, timings, threads, size, blockNum);
     }
     return 0;
 }

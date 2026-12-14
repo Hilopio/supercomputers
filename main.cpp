@@ -14,7 +14,6 @@
 
 int main(int argc, char** argv) {
 
-    const double total_start = wall_time();
     Timings timings;
     int threads = 1;
     #ifdef _OPENMP
@@ -24,7 +23,7 @@ int main(int argc, char** argv) {
     Environment env = setup_env(argc, argv, true);
     TimeLayer prev_layer(env.N), curr_layer(env.N), next_layer(env.N);
     const double compute_start = wall_time();
-    timings.init = compute_start - total_start;
+    timings.init = compute_start - timings.total_start;
 
     Timer timer;
     env.compute_initial_layer(prev_layer);
@@ -49,7 +48,7 @@ int main(int argc, char** argv) {
 
     const double end = wall_time();
     const double elapsed = end - compute_start;
-    timings.total = end - total_start;
+    timings.total = end - timings.total_start;
     log_run(env, elapsed, max_error, timings, threads);
     return 0;
 }

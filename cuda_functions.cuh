@@ -119,9 +119,7 @@ __global__ void compute_max_error(
 
     double diff = 0.0;
 
-    if (i > 0 && i < blockSize.x &&
-        j > 0 && j < blockSize.y &&
-        k > 0 && k < blockSize.z) {
+    if (i > 0 && i < blockSize.x && j > 0 && j < blockSize.y && k > 0 && k < blockSize.z) {
         
         double gt = d_env.sol_analytical(
             blockBegin.x + i,
@@ -135,8 +133,73 @@ __global__ void compute_max_error(
     }
 
     double warp_error = warp_max(diff);
-
     if (threadIdx.x == 0) {
         atomic_max_double(max_error, warp_error);
     }
+}
+
+void check_setup(int argc, char** argv, int size, int device_count) {
+
+    if (device_count == 0) {
+        std::cerr << "No CUDA devices found" << std::endl;
+        MPI_Abort(MPI_COMM_WORLD, 1);
+    }
+
+    if (argc != 9) {
+        std::cerr << "Invalid number of arguments" << std::endl;
+        MPI_Abort(MPI_COMM_WORLD, 1);
+    }
+
+    int inner = std::stoi(argv[4]) - 1;
+    int x = std::stoi(argv[6]);
+    int y = std::stoi(argv[7]);
+    int z = std::stoi(argv[8]);
+
+    if (x <= 0 || y <= 0 || z <= 0 || x > inner || y > inner || z > inner) {
+        std::cerr << "Invalid block dimensions" << std::endl;
+        MPI_Abort(MPI_COMM_WORLD, 1);
+    }
+
+    if (size != x * y * z) {
+        std::cerr << "Number of MPI processes must equal BX * BY * BZ" << std::endl;
+        MPI_Abort(MPI_COMM_WORLD, 1);
+    }
+}
+
+void setup_region(
+    char** argv, int rank,
+    Dim3& blockNum, Dim3& blockIdx, Dim3& blockSize, Dim3& blockBegin
+) {
+
+    blockNum = {
+        std::stoi(argv[6]),
+        std::stoi(argv[7]),
+        std::stoi(argv[8])
+    };
+
+    blockIdx = {
+        rank / (blockNum.y * blockNum.z),
+        rank / blockNum.z % blockNum.y,
+        rank % blockNum.z
+    };
+
+    // всего точек N + 1 это 2 граничные и (N - 1) inner
+    // в каждом блоке local_inner + 2 точки
+    // local_inner = inner / blockNum + [idx < inner % blockNum]
+    // blockSize = local_inner + 1 --- количество промежутков в блоке
+    // т е
+    // blockSize = (N - 1) / blockNum + [idx < inner % blockNum] + 1
+    const int inner = std::stoi(argv[4]) - 1;
+
+    blockSize = {
+        inner / blockNum.x + (blockIdx.x < inner % blockNum.x) + 1,
+        inner / blockNum.y + (blockIdx.y < inner % blockNum.y) + 1,
+        inner / blockNum.z + (blockIdx.z < inner % blockNum.z) + 1,
+    };
+
+    blockBegin = {
+        blockIdx.x * (inner / blockNum.x) + std::min(blockIdx.x, inner % blockNum.x),
+        blockIdx.y * (inner / blockNum.y) + std::min(blockIdx.y, inner % blockNum.y),
+        blockIdx.z * (inner / blockNum.z) + std::min(blockIdx.z, inner % blockNum.z),
+    };
 }

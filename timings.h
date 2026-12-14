@@ -2,7 +2,15 @@
 
 #include <chrono>
 
+inline double wall_time() {
+    using namespace std::chrono;
+    return duration<double>(
+        steady_clock::now().time_since_epoch()
+    ).count();
+}
+
 struct Timings {
+    const double total_start = wall_time();
     double total = 0;
     double init = 0;
     double initial_layer = 0;
@@ -17,13 +25,6 @@ struct Timings {
     double reduce = 0;
     double finalize = 0;
 };
-
-inline double wall_time() {
-    using namespace std::chrono;
-    return duration<double>(
-        steady_clock::now().time_since_epoch()
-    ).count();
-}
 
 class Timer {
     double start = wall_time();

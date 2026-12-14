@@ -17,15 +17,15 @@ class CudaTimer {
 public:
     Timings& timings;
 
+    CudaTimer(const CudaTimer&) = delete;
+    CudaTimer& operator=(const CudaTimer&) = delete;
+
     explicit CudaTimer(Timings& timings) : timings(timings) {
         for (auto& interval : intervals) {
             CUDA_CHECK(cudaEventCreate(&interval.start));
             CUDA_CHECK(cudaEventCreate(&interval.stop));
         }
     }
-
-    CudaTimer(const CudaTimer&) = delete;
-    CudaTimer& operator=(const CudaTimer&) = delete;
 
     void begin(double& seconds) {
         if (used == capacity) collect();
